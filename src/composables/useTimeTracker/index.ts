@@ -1,4 +1,4 @@
-import { computed, ref } from 'vue'
+import { computed, ref, markRaw } from 'vue'
 import { DateTime, Duration, DurationObjectUnits } from 'luxon'
 import { toDateTime, generateId, getDateKey, computeEntryStats, useCurrentDay, WeekStart } from '../../utility'
 import { useMetas } from '../useMetas'
@@ -24,7 +24,8 @@ export function useTimeTracker(initialId?: string, initialLabel?: string, option
       return null
     }
     const entryId = generateId()
-    entries.value.push({ id: entryId, start, end, note: entryNote })
+    // Luxon objects don't need to be reactive
+    entries.value.push({ id: entryId, start: markRaw(start), end: markRaw(end), note: entryNote })
     return entryId
   }
 
@@ -52,8 +53,8 @@ export function useTimeTracker(initialId?: string, initialLabel?: string, option
       console.warn('useTimeTracker: update ignored because the entry would end before it starts')
       return false
     }
-    entry.start = start
-    entry.end = end
+    entry.start = markRaw(start)
+    entry.end = markRaw(end)
     if (updates.note !== undefined) entry.note = updates.note
     return true
   }
@@ -172,8 +173,8 @@ export function useTimeTracker(initialId?: string, initialLabel?: string, option
     entries.value = Array.isArray(rawEntries)
       ? rawEntries.map(e => ({
           id: e.id || generateId(),
-          start: toDateTime(e.start),
-          end: toDateTime(e.end),
+          start: markRaw(toDateTime(e.start)),
+          end: markRaw(toDateTime(e.end)),
           note: e.note,
         }))
       : []

@@ -1,4 +1,4 @@
-import { ref, computed, MaybeRefOrGetter, watch, toValue, Ref, nextTick, effectScope, EffectScope, getCurrentScope, onScopeDispose } from 'vue'
+import { ref, computed, MaybeRefOrGetter, watch, toValue, Ref, nextTick, effectScope, EffectScope, getCurrentScope, onScopeDispose, markRaw, toRaw } from 'vue'
 import { DateTime } from 'luxon'
 import { toDateTime, generateId, getDateKey, startOfPeriod, endOfPeriod, computeEntryStats, computeReversedRanges, findFromRange, useCurrentDay, WeekStart } from '../../utility'
 import type { HabitEntry, ComputedEntry, GoalRecord, OffDayRecord, GoalRange, OffDayRange, UseHabitTracker, GroupRecord, HabitTrackerJSON, HabitTrackerOptions, UpdateRepPayload } from './types'
@@ -75,21 +75,35 @@ export function useHabitTracker(initialId?:string, options: HabitTrackerOptions 
   const monthlyGoalsRanges = computed<GoalRange[]>(() => computeReversedRanges(monthlyGoals.value))
   const offDayRanges = computed<OffDayRange[]>(() => computeReversedRanges(offDayRecords.value))
 
+  // Date keys per entry, computed once and reused until the entry's timestamp changes,
+  // so adding a rep doesn't re-format the whole history
+  const keyCache = new WeakMap<object, { source: unknown; timestamp: DateTime; millis: number; dayKey: string; weekKey: string; monthKey: string }>()
+
   const computedEntries = computed(() =>
     entries.value
       .map(entry => {
-        const timestamp = toDateTime(entry.timestamp)
+        const source = toRaw(entry.timestamp)
+        let keys = keyCache.get(toRaw(entry))
+        if (!keys || keys.source !== source) {
+          const timestamp = markRaw(toDateTime(source))
+          keys = { source, timestamp, millis: timestamp.toMillis(), dayKey: dateKey(timestamp, 1), weekKey: dateKey(timestamp, 2), monthKey: dateKey(timestamp, 3) }
+          keyCache.set(toRaw(entry), keys)
+        }
         return {
-          id: entry.id,
-          timestamp,
-          reps: entry.reps,
-          note: entry.note,
-          dayKey: dateKey(timestamp, 1),
-          weekKey: dateKey(timestamp, 2),
-          monthKey: dateKey(timestamp, 3)
+          millis: keys.millis,
+          entry: {
+            id: entry.id,
+            timestamp: keys.timestamp,
+            reps: entry.reps,
+            note: entry.note,
+            dayKey: keys.dayKey,
+            weekKey: keys.weekKey,
+            monthKey: keys.monthKey
+          }
         }
       })
-      .sort((a, b) => a.timestamp.toMillis() - b.timestamp.toMillis())
+      .sort((a, b) => a.millis - b.millis)
+      .map(e => e.entry)
   )
 
   const dailyGroups = computed(() => buildGroups(1))
@@ -189,7 +203,7 @@ export function useHabitTracker(initialId?:string, options: HabitTrackerOptions 
     const d = toDateTime(date)
     const entry: HabitEntry = {
       id: generateId(),
-      timestamp: d,
+      timestamp: markRaw(d), // Luxon objects don't need to be reactive
       reps: rep,
       note,
     }
@@ -203,7 +217,7 @@ export function useHabitTracker(initialId?:string, options: HabitTrackerOptions 
 
     const reps = payload.reps ?? payload.rep
     if (reps !== undefined) entry.reps = reps
-    if (payload.timestamp !== undefined) entry.timestamp = toDateTime(payload.timestamp)
+    if (payload.timestamp !== undefined) entry.timestamp = markRaw(toDateTime(payload.timestamp))
     if (payload.note !== undefined) entry.note = payload.note
   }
 
@@ -413,7 +427,7 @@ export function useHabitTracker(initialId?:string, options: HabitTrackerOptions 
     const grouped: Record<string, ComputedEntry[]> = {}
     const entries = computedEntries.value
     for (const entry of entries) {
-      const key = dateKey(entry.timestamp, type)
+      const key = type === 1 ? entry.dayKey : type === 2 ? entry.weekKey : entry.monthKey
       if (!grouped[key]) grouped[key] = []
       grouped[key].push(entry)
     }
@@ -579,7 +593,7 @@ export function useHabitTracker(initialId?:string, options: HabitTrackerOptions 
         id: e.id,
         reps: e.reps,
         note: e.note,
-        timestamp: toDateTime(e.timestamp), // handles millis or ISO
+        timestamp: markRaw(toDateTime(e.timestamp)), // handles millis or ISO
       }))
       : []
 

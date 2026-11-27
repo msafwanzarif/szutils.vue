@@ -47,10 +47,18 @@ export type WeekStart = 1 | 2 | 3 | 4 | 5 | 6 | 7
  * @param weekStart first day of the week, 1 (Mon, default) … 7 (Sun)
  */
 export function getDateKey(dt: DateTime = DateTime.now(), mode: 1 | 2 | 3 = 1, weekStart: WeekStart = 1): string {
-  if (mode === 1) return dt.toISODate() ?? ""                 // e.g., '2025-07-09'
-  if (mode === 2) return dt.plus({ days: (8 - weekStart) % 7 }).toFormat("kkkk-'W'WW") // e.g., '2025-W28'
-  return dt.toFormat('yyyy-MM')                                // e.g., '2025-07'
+  if (!dt.isValid) return ""
+  // Built from Luxon's numeric getters: same output as toISODate()/toFormat(), much faster
+  if (mode === 1) return `${pad4(dt.year)}-${pad2(dt.month)}-${pad2(dt.day)}`   // e.g., '2025-07-09'
+  if (mode === 2) {
+    const shifted = weekStart === 1 ? dt : dt.plus({ days: (8 - weekStart) % 7 })
+    return `${pad4(shifted.weekYear)}-W${pad2(shifted.weekNumber)}`             // e.g., '2025-W28'
+  }
+  return `${pad4(dt.year)}-${pad2(dt.month)}`                                    // e.g., '2025-07'
 }
+
+function pad2(n: number) { return n < 10 ? `0${n}` : `${n}` }
+function pad4(n: number) { return n >= 1000 ? `${n}` : `${n}`.padStart(4, '0') }
 
 /** Start of the day/week/month containing `dt`, honouring a custom week start */
 export function startOfPeriod(dt: DateTime, mode: 1 | 2 | 3, weekStart: WeekStart = 1): DateTime {
