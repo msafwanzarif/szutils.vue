@@ -1,199 +1,94 @@
 # 📘 `useTimeTracker`
 
-A Vue 3 composable utility for time tracking — track durations, categorize entries, compute statistics, and group by date — with reactive state and metadata.
+A Vue 3 composable for time tracking: record sessions, group them by date, compute stats and streaks, run a live timer, and save/load everything as JSON.
 
 ---
 
 ## ✨ Features
 
-- Track time with `start` and `end`, or durations only
-- Reactive grouping by **day**, **week**, and **month**
-- Built-in **stats**: min, max, avg, total, count
-- Optional metadata: `note`, `label`
-- Entry management: **update**, **delete**
-- Unique IDs (crypto-safe) for both tracker and entries
-
----
-
-## 🔧 Installation
-
-Import `useTimeTracker` into your Vue 3 project:
-
-```ts
-import { useTimeTracker } from 'szutils.vue'
-```
+- Record time with start + end, start + duration, or duration only
+- Live timer: `run()` / `stop()` records a session
+- Reactive grouping by **day**, **week** (configurable week start) and **month**
+- Stats: min, max, avg, total, count
+- Streaks: current and best run of consecutive days
+- "Today"/"this week" values roll over at midnight
+- `toJSON()` / `loadFromJSON()` for persistence
+- Metadata via [`useMetas`](../useMetas): label, note, tags, custom keys
+- Entries that end before they start are rejected
 
 ---
 
 ## 🚀 Usage
 
-### 🔹 Initialize Tracker
-
 ```ts
-const tracker = useTimeTracker() // auto-generates ID
+import { useTimeTracker } from 'szutils.vue'
+
+const tracker = useTimeTracker()                          // auto-generated id
+const named = useTimeTracker('tracker-1', 'My Session Log')
+const sundayWeeks = useTimeTracker('t2', 'Log', { weekStart: 7 })
 ```
 
-or with optional `id` and `label`:
+### Add entries
+
+Each returns the new entry's id, or `null` (with a console warning) if the entry would end before it starts.
 
 ```ts
-const tracker = useTimeTracker('tracker-1', 'My Session Log')
+tracker.record(DateTime.now(), { minutes: 5 }, 'Standup Meeting')          // start + duration
+tracker.recordDuration({ seconds: 30 }, undefined, 'Quick Task')          // ends now
+tracker.recordTime(DateTime.now().minus({ minutes: 10 }), DateTime.now(), 'Retrospective')
 ```
+
+### Live timer
+
+```ts
+tracker.run('Deep work')
+tracker.currentElapsed.value  // ms so far
+tracker.startedAt.value       // epoch ms
+const entryId = tracker.stop() // records the session, returns its id
+tracker.resetTimer()          // discard without recording
+```
+
+### Edit / delete
+
+```ts
+tracker.updateEntry(entryId, { note: 'Updated', start: DateTime.now().minus({ minutes: 15 }) }) // false if invalid
+tracker.deleteEntry(entryId)
+```
+
+### Save / load
+
+```ts
+localStorage.setItem('log', JSON.stringify(tracker.toJSON()))
+tracker.loadFromJSON(JSON.parse(localStorage.getItem('log')!))
+```
+
+Entries are stored with epoch-millisecond `start`/`end` (ISO strings are accepted when loading), alongside the metadata.
 
 ---
 
-### 🔹 Add Entries
+## 📊 Computed values
 
 ```ts
-// Start + Duration
-tracker.record(DateTime.now(), { minutes: 5 }, 'Standup Meeting')
-
-// Duration only (ends now)
-tracker.recordDuration({ seconds: 30 }, undefined, 'Quick Task')
-
-// Start + End
-tracker.recordTime(
-  DateTime.now().minus({ minutes: 10 }),
-  DateTime.now(),
-  'Retrospective'
-)
+tracker.entries          // raw entries
+tracker.computedEntries  // + duration, totalSeconds
+tracker.groupedByDay / groupedByWeek / groupedByMonth   // Record<key, { date, entries, totalSeconds }>
+tracker.entriesToday / entriesYesterday / entriesThisWeek / entriesLastWeek / entriesThisMonth / entriesLastMonth
+tracker.dailyStats / weeklyStats / monthlyStats / allTimeStats  // { min, max, avg, total, count } in seconds
+tracker.currentStreak    // consecutive days with entries, ending today or yesterday
+tracker.bestStreak       // longest such run
 ```
+
+Daily/weekly/monthly stats cover periods that have entries; empty periods aren't counted as zero.
 
 ---
 
-### 🔹 Edit Entry
+## 🆔 IDs
 
-```ts
-tracker.updateEntry('entry-id-abc', {
-  note: 'Updated',
-  start: DateTime.now().minus({ minutes: 15 })
-})
-```
+- `tracker.id`: reactive tracker id (`trackerId` is a deprecated plain-string copy)
+- Each entry has a short crypto-random id
 
 ---
 
-### 🔹 Delete Entry
+## 🧩 TypeScript
 
-```ts
-tracker.deleteEntry('entry-id-abc')
-```
-
----
-
-## 🧱 Data Structures
-
-### 🔸 `TrackerEntryRaw`
-
-```ts
-{
-  id: string
-  start: DateTime
-  end: DateTime
-  note?: string
-}
-```
-
-### 🔸 `TrackerEntryComputed`
-
-Adds:
-
-- `duration`: Luxon `Duration`
-- `totalSeconds`: number
-
----
-
-## 📊 Computed Properties
-
-### Entries
-
-```ts
-tracker.entries // reactive raw array
-tracker.computedEntries // derived with duration, totalSeconds
-```
-
-### Grouped
-
-```ts
-tracker.groupedByDay
-tracker.groupedByWeek
-tracker.groupedByMonth
-```
-
-### Time-Specific Groups
-
-```ts
-tracker.entriesToday
-tracker.entriesYesterday
-tracker.entriesThisWeek
-tracker.entriesLastWeek
-tracker.entriesThisMonth
-tracker.entriesLastMonth
-```
-
----
-
-### Stats
-
-```ts
-tracker.dailyStats
-tracker.weeklyStats
-tracker.monthlyStats
-tracker.allTimeStats
-```
-
-All return:
-
-```ts
-{
-  min: number
-  max: number
-  avg: number
-  total: number
-  count: number
-}
-```
-
----
-
-## 🆔 ID Generation
-
-- `tracker.trackerId`: Unique string per tracker
-- Each entry has a short **crypto-random** ID (default 7–10 chars)
-- Safe for tens of millions of entries with negligible collision risk
-
----
-
-## 💡 Tips
-
-- All time values use **Luxon **`` for safety and formatting.
-- You can `watch()` computed entries to persist or export as needed.
-- Integrates well with charting tools or activity visualizers.
-
----
-
-## 📦 Possible Extensions
-
-- Save/load to `localStorage`
-- Import/export from JSON
-- Tagging, sorting, filtering
-- Vue UI component bindings
-
----
-
-## 🛠 Example
-
-```ts
-const { entriesToday, dailyStats } = useTimeTracker()
-
-if (entriesToday?.totalSeconds > dailyStats.max) {
-  console.warn('🚨 You’ve exceeded your daily max!')
-}
-```
-
----
-
-## 📎 Related
-
-- [`luxon`](https://moment.github.io/luxon/)
-- [`vue`](https://vuejs.org/)
-- [Crypto-safe ID generation](https://developer.mozilla.org/en-US/docs/Web/API/Crypto/getRandomValues)
-
+`UseTimeTracker`, `TimeTrackerJSON`, `TimeTrackerOptions`, `TrackerEntryRaw`, `TrackerEntryComputed`, `TrackerGroup` and `TimeTrackerStatsSummary` are exported from `szutils.vue`.

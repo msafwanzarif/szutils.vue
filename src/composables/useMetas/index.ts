@@ -4,6 +4,12 @@ import { generateId } from '../../utility'
 type MetaValue = string | number | boolean | null | string[] | number[]
 type MetaRecord = Record<string, MetaValue>
 
+const RESERVED = new Set(['id', 'label', 'note', 'tags'])
+
+function warnReserved(key: string) {
+  console.warn(`useMetas: "${key}" is a built-in field; use its own setter instead of setMeta`)
+}
+
 export function useMetas(options?: {
   id?: string
   label?: string
@@ -51,7 +57,9 @@ export function useMetas(options?: {
     },
 
     // Customs
+    /** Set a custom key. The built-in keys (id, label, note, tags) are ignored; use their own setters. */
     setMeta(key: string, value: MetaValue) {
+      if (RESERVED.has(key)) return warnReserved(key)
       customs.value[key] = value
     },
 
@@ -60,7 +68,19 @@ export function useMetas(options?: {
     },
 
     setMetas(obj: MetaRecord) {
-      customs.value = { ...customs.value, ...obj }
+      const allowed: MetaRecord = {}
+      for (const [k, v] of Object.entries(obj)) {
+        if (RESERVED.has(k)) warnReserved(k)
+        else allowed[k] = v
+      }
+      customs.value = { ...customs.value, ...allowed }
+    },
+
+    /** Delete a custom key */
+    removeMeta(key: string) {
+      if (!(key in customs.value)) return
+      const { [key]: _removed, ...rest } = customs.value
+      customs.value = rest
     },
 
     // Serialization
@@ -75,14 +95,14 @@ export function useMetas(options?: {
     },
 
     fromJSON(data: Partial<MetaRecord>) {
-      if (data.id && typeof data.id === 'string') id.value = data.id
-      if (data.label && typeof data.label === 'string') label.value = data.label
-      if (data.note && typeof data.note === 'string') note.value = data.note
+      // empty strings are real values (a cleared label/note), so load them too
+      if (typeof data.id === 'string' && data.id) id.value = data.id
+      if (typeof data.label === 'string') label.value = data.label
+      if (typeof data.note === 'string') note.value = data.note
       if (Array.isArray(data.tags)) tags.value = data.tags.map(String)
 
-      const reserved = new Set(['id', 'label', 'note', 'tags'])
       customs.value = Object.entries(data)
-        .filter(([key]) => !reserved.has(key))
+        .filter(([key]) => !RESERVED.has(key))
         .reduce((acc, [k, v]) => {
           acc[k] = v as MetaValue
           return acc

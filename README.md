@@ -33,15 +33,15 @@ The demo app showcases all composables with interactive examples and live code d
 
 ### 1. [`useDuration`](./src/composables/useDuration)
 
-A reactive Luxon-based stopwatch/timer with real-time tracking support.  
-✅ Features `run()`, `stop()`, `reset()`, and `elapsed` tracking with `isRunning` status.
+An adjustable, reactive Luxon duration (arithmetic, not a stopwatch; see `useTimer` for that).  
+✅ `set()`, `add()`, `subtract()`, `reset()`, with every `useDurationDisplay` output.
 
 ---
 
 ### 2. [`useDurationDisplay`](./src/composables/useDurationDisplay)
 
 Format and display durations in a readable way with renderless components.  
-✅ Converts milliseconds or Luxon durations to human-friendly strings.  
+✅ Timer strings and readable text in English, Bahasa Melayu or any locale; optional weeks, months, years; negative durations.  
 ✅ Includes renderless Vue components for flexible duration display in templates.
 
 ---
@@ -49,14 +49,14 @@ Format and display durations in a readable way with renderless components.
 ### 3. [`useTimeTracker`](./src/composables/useTimeTracker)
 
 Track how much time has been spent doing something — session-by-session or continuously.  
-✅ Entries, streaks, grouping by day/week/month, and total duration.
+✅ Entries, a live timer, streaks, grouping by day/week/month, stats, and JSON save/load.
 
 ---
 
 ### 4. [`useHabitTracker`](./src/composables/useHabitTracker)
 
 A powerful daily/weekly/monthly habit tracker with goal setting, breaks, off-days, and personal best tracking.  
-✅ Tracks reps per day, calculates pass/success, off/break days, streaks, and supports localStorage persistence.
+✅ Tracks reps, calculates pass/success, off/break days and streaks; JSON persistence and optional Firebase sync.
 
 > Demos:
 - `entries.vue` — record reps, diary view  
@@ -74,38 +74,38 @@ Reactive metadata management for composables and utilities.
 
 ### 6. [`useTimer`](./src/composables/useTimer)
 
-Simple interval-based timer composable.  
-✅ Start, stop, reset, and tick events for periodic actions.
+A stopwatch with optional countdown.  
+✅ Start, pause, resume, stop, reset; `target`/`remaining`/`onComplete`; JSON save/load.
 
 ---
 
 ### 7. [`useTimeTick`](./src/composables/useTimeTick)
 
-Reactive ticking composable for time-based updates.  
-✅ Emits ticks at specified intervals for UI refresh or polling.
+Run code every animation frame, or at most every `interval` ms.  
+✅ Reports the time since the last tick; cleans up with the component.
 
 ---
 
 ### 8. [`useTimeTickShared`](./src/composables/useTimeTickShared)
 
-Shared ticking composable for global time updates across components.  
-✅ Centralized tick source for synchronized updates.
+Like `useTimeTick`, but every timer shares one animation-frame loop.  
+✅ Per-timer intervals; one failing callback doesn't stop the others.
 
 ---
 
 ### 9. [`useFirebaseDb`](./src/composables/useFirebaseDb)
 
 Firebase Firestore database integration with complete authentication suite.  
-✅ Email/password authentication, Google OAuth, multi-project configuration.  
-✅ Reactive user state, automatic session management, and Firebase app switching.
+✅ Email/password and Google sign-in (with redirect fallback), password reset, email verification, multi-project.  
+✅ Reactive user state with an `authReady` flag; works in components and Pinia stores.
 
 ---
 
 ### 10. [`useFirebaseDoc`](./src/composables/useFirebaseDoc)
 
 Reactive Firestore document management with real-time synchronization and callbacks.  
-✅ Document CRUD operations, real-time updates via `onSnapshot`, dynamic document switching.  
-✅ `onUpdate` callbacks for reactive data handling, multi-project support, TypeScript integration.
+✅ Live data, save (rapid saves combined, never dropped), partial update, delete, document switching.  
+✅ Typed data, `onUpdate` callbacks, listener restart after login, automatic cleanup.
 
 ---
 
@@ -117,10 +117,9 @@ Efficient Firestore document listener with global deduplication and memory manag
 
 ---
 
-### 12. [`generateId`](./src/utility)
+### 12. [Utilities](./src/utility)
 
-Utility function to generate unique IDs.  
-✅ Useful for keys, tracking, and dynamic lists.
+`generateId`, `toDateTime`, `getDateKey`, `startOfPeriod`/`endOfPeriod` (with custom week start), `useCurrentDay` (a "today" ref that rolls over at midnight) and `computeEntryStats`.
 
 ---
 
@@ -148,6 +147,9 @@ src/
 │   ├─ useTimer/
 │   ├─ useTimeTick/
 │   ├─ useTimeTickShared/
+│   │   ├─ index.ts
+│   │   ├─ README.md
+│   │   └─ Demo.vue
 │   ├─ useFirebaseDb/
 │   │   ├─ index.ts
 │   │   ├─ README.md
@@ -174,17 +176,20 @@ Each utility folder is self-contained with its own:
 ## 📦 Installation
 
 ```bash
-npm install szutils.vue
+npm install szutils.vue firebase
 ```
 
-For Firebase composables, also install Firebase:
-```bash
-npm install firebase
-```
+`vue` (3.3+) and `firebase` (10+) are peer dependencies: the library uses your app's own copies, so a Firebase app you initialise yourself is visible to it, and Firebase isn't bundled twice.
 
-Or use via CDN:
+Or use via CDN (load Vue and Luxon first; the Firebase composables aren't available in the CDN build):
 ```html
 <script src="https://unpkg.com/szutils.vue"></script>
+```
+
+## 🧪 Tests
+
+```bash
+npm test
 ```
 
 ---

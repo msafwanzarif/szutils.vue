@@ -4,9 +4,10 @@ A Vue composable for formatting and displaying durations using [Luxon](https://m
 
 ## Features
 
-- Format durations in various styles (timer, human-like, Bahasa, etc.)
-- Automatically chooses units (weeks, days, hours, minutes, seconds, milliseconds)
-- Supports reactive input and options
+- Timer, English, Bahasa Melayu and any-locale (Intl) text
+- Picks units automatically: seconds up to days, plus optional weeks, months and years
+- Negative durations display with a leading minus
+- Reactive input and options
 - **Renderless components** for flexible template usage
 
 ## Usage
@@ -15,24 +16,24 @@ A Vue composable for formatting and displaying durations using [Luxon](https://m
 
 ```ts
 import { ref } from 'vue'
-import { useDurationDisplayFromMilliseconds } from './index'
+import { useDurationDisplayFromMilliseconds } from 'szutils.vue'
 
 const ms = ref(123456789)
-const { display } = useDurationDisplayFromMilliseconds(ms, { useWeek: true })
+const { display } = useDurationDisplayFromMilliseconds(ms, { useWeek: true, locale: 'fr' })
 
-// display.timer -> "2w 0d 06:56:56"
-// display.normal -> "2 weeks, 6 hours, 56 minutes, 56 seconds"
-// display.bahasa -> "2 minggu, 6 jam, 56 minit, 56 saat"
+// display.timer     -> "1d 10:17:36"
+// display.normal    -> "1 day, 10 hours, 17 minutes, 36.789 seconds"
+// display.bahasa    -> "1 hari, 10 jam, 17 minit, 36.789 saat"
+// display.localized -> "1 jour, 10 heures, 17 minutes, 36,789 secondes"
+// (weeks only appear from 7 days up, when useWeek is on)
 ```
 
 ### Renderless Components
 
-For template flexibility, use the renderless components:
-
 ```vue
 <template>
-  <DurationDisplayFromMilliseconds 
-    :milliseconds="inputMs" 
+  <DurationDisplayFromMilliseconds
+    :milliseconds="inputMs"
     :options="{ useWeek: true }"
     v-slot="{ humanLike, display }"
   >
@@ -42,49 +43,45 @@ For template flexibility, use the renderless components:
 </template>
 
 <script setup>
-import { DurationDisplayFromMilliseconds } from './component'
+import { ref } from 'vue'
+import { DurationDisplayFromMilliseconds } from 'szutils.vue'
 const inputMs = ref(5000000)
 </script>
 ```
 
-Available components: `DurationDisplay`, `DurationDisplayFromMilliseconds`, `DurationDisplayFromSeconds`, `DurationDisplayFromMinutes`, `DurationDisplayFromHours`, `DurationDisplayFromDays`, `DurationDisplayFromWeeks`.
+Available components: `DurationDisplay` (takes a Luxon `duration`), `DurationDisplayFromMilliseconds`, `DurationDisplayFromSeconds`, `DurationDisplayFromMinutes`, `DurationDisplayFromHours`, `DurationDisplayFromDays`, `DurationDisplayFromWeeks`. Every value below is available as a slot prop.
+
+## Options
+
+`DurationDisplayOptions` (all optional, may be a ref/getter):
+
+| Option | Default | Description |
+|---|---|---|
+| `useWeek` | `false` | Show weeks as their own unit |
+| `useMonth` | `false` | Show months (approximate: 30 days) |
+| `useYear` | `false` | Show years (approximate: 365 days) |
+| `locale` | `'en'` | Locale for `localized`, e.g. `'ms'`, `'fr'` |
+
+Months and years use fixed sizes (a month is 30 days, a year 365 days), so they're for readable display, not calendar maths.
 
 ## API
 
-### `useDurationDisplay(luxon: MaybeRefOrGetter<Duration>, options?: MaybeRefOrGetter<{ useWeek: boolean }>)`
+### `useDurationDisplay(luxon: MaybeRefOrGetter<Duration>, options?: MaybeRefOrGetter<DurationDisplayOptions>)`
 
-Returns an object with:
+Returns:
 
-- `display`: `{ weeks, days, hours, minutes, seconds, milliseconds, timer, timerMilli, normal, bahasa }`
-- `normalized`: normalized Luxon Duration
-- `formatted`, `formattedToMilli`: formatted strings
-- `humanLike`, `bahasa`: human-readable strings
-- `asMilliseconds`, `asSeconds`, `asMinutes`, `asHours`, `asDays`, `asWeeks`: numeric values
+- `display`: `{ years, months, weeks, days, hours, minutes, seconds, milliseconds, sign, timer, timerMilli, normal, bahasa, localized }` (strings)
+- `years`, `months`, `weeks`, `days`, `hours`, `minutes`, `seconds`, `milliseconds`: unit values (magnitude; see `isNegative`)
+- `isNegative`: `true` when the duration is below zero
+- `normalized`: the magnitude as a Luxon Duration in the displayed units
+- `formatted`, `formattedToMilli`: timer strings, e.g. `"2d 03:04:05"`
+- `humanLike`, `bahasa`, `localized`: readable text
+- `toLocaleHuman(locale)`: readable text in any locale
+- `asMilliseconds` … `asYears`: signed totals
 
 ### Helper Functions
 
-- `useDurationDisplayFromMilliseconds(milliseconds, options?)`
-- `useDurationDisplayFromSeconds(seconds, options?)`
-- `useDurationDisplayFromMinutes(minutes, options?)`
-- `useDurationDisplayFromHours(hours, options?)`
-- `useDurationDisplayFromDays(days, options?)`
-- `useDurationDisplayFromWeeks(weeks, options?)`
-
-All helpers accept a number or ref and an optional `{ useWeek: boolean }` options object.
-
-## Example
-
-```ts
-import { ref } from 'vue'
-import { useDurationDisplayFromMilliseconds } from './index'
-
-const ms = ref(123456789)
-const { display } = useDurationDisplayFromMilliseconds(ms, { useWeek: true })
-
-// display.timer -> "2w 0d 06:56:56"
-// display.normal -> "2 weeks, 6 hours, 56 minutes, 56 seconds"
-// display.bahasa -> "2 minggu, 6 jam, 56 minit, 56 saat"
-```
+`useDurationDisplayFromMilliseconds`, `useDurationDisplayFromSeconds`, `useDurationDisplayFromMinutes`, `useDurationDisplayFromHours`, `useDurationDisplayFromDays`, `useDurationDisplayFromWeeks`: each takes a number, ref or getter and optional options.
 
 ## Demo
 

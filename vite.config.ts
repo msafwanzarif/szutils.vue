@@ -10,11 +10,16 @@ export default defineConfig({
       formats: ['es', 'umd']
     },
     rollupOptions: {
-      external: ['vue', 'luxon'],
+      // Firebase is a peer dependency: the app's own copy is used, so apps it
+      // initialises are visible to the library and it isn't bundled twice
+      external: ['vue', 'luxon', /^firebase(\/.*)?$/],
       output: {
         globals: {
           vue: 'Vue',
-          luxon: 'luxon'
+          luxon: 'luxon',
+          'firebase/app': 'firebase',
+          'firebase/auth': 'firebase',
+          'firebase/firestore': 'firebase'
         }
       }
     }

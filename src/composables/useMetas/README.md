@@ -14,7 +14,7 @@
 ## 🛠️ Usage
 
 ```ts
-import { useMetas } from 'szutils.vue/useMetas'
+import { useMetas } from 'szutils.vue'
 
 const {
   id,
@@ -65,7 +65,7 @@ metaFunctions.setNote('Some description')
 
 ```ts
 metaFunctions.setMeta('status', 'active')
-metaFunctions.setMeta({
+metaFunctions.setMetas({
   level: 5,
   archived: false,
   scores: [1, 2, 3],
@@ -73,7 +73,10 @@ metaFunctions.setMeta({
 })
 
 metaFunctions.getMeta('status') // 'active'
+metaFunctions.removeMeta('status')
 ```
+
+`id`, `label`, `note` and `tags` are built-in fields: `setMeta`/`setMetas` ignore them (with a console warning). Use `setLabel`, `setNote` and the tag functions instead.
 
 Allowed value types for customs:
 
@@ -89,6 +92,8 @@ const data = metaFunctions.toJSON()
 
 metaFunctions.fromJSON(data)
 ```
+
+`fromJSON` loads empty strings as they are, so a cleared label or note stays cleared.
 
 ---
 

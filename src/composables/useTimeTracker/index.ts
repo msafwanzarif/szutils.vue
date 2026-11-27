@@ -1,123 +1,143 @@
 import { computed, ref } from 'vue'
 import { DateTime, Duration, DurationObjectUnits } from 'luxon'
-import { toDateTime, generateId } from '../../utility'
+import { toDateTime, generateId, getDateKey, computeEntryStats, useCurrentDay, WeekStart } from '../../utility'
 import { useMetas } from '../useMetas'
-import { TrackerEntryComputed, TrackerEntryRaw,TrackerGroup,StatsSummary } from './types'
+import { TrackerEntryComputed, TrackerEntryRaw, TrackerGroup, StatsSummary, TimeTrackerJSON, TimeTrackerOptions } from './types'
 import { useTimeTickShared } from '../useTimeTickShared'
 
-export function useTimeTracker(initialId?: string, initialLabel?: string) {
+type DateInput = DateTime | string | number | Date
+
+export function useTimeTracker(initialId?: string, initialLabel?: string, options: TimeTrackerOptions = {}) {
+  const weekStart: WeekStart = options.weekStart ?? 1
   const entries = ref<TrackerEntryRaw[]>([])
+  const currentDay = useCurrentDay()
 
   const { id, label, note, tags, metaFunctions, meta } = useMetas({
     id: initialId,
     label: initialLabel
   })
 
-  function record(startInput: DateTime | string | number, durationUnits: DurationObjectUnits, note?: string) {
-    const start = toDateTime(startInput)
-    const duration = Duration.fromObject(durationUnits)
-    const end = start.plus(duration)
-    entries.value.push({ id: generateId(), start, end, note })
+  /** Adds an entry; returns its id, or null (with a warning) if it ends before it starts */
+  function addEntry(start: DateTime, end: DateTime, entryNote?: string): string | null {
+    if (end < start) {
+      console.warn('useTimeTracker: entry ignored because it ends before it starts', { start: start.toISO(), end: end.toISO() })
+      return null
+    }
+    const entryId = generateId()
+    entries.value.push({ id: entryId, start, end, note: entryNote })
+    return entryId
   }
 
-  function recordDuration(durationUnits: DurationObjectUnits, endInput?: DateTime | string | number, note?: string) {
+  function record(startInput: DateInput, durationUnits: DurationObjectUnits, entryNote?: string) {
+    const start = toDateTime(startInput)
+    return addEntry(start, start.plus(Duration.fromObject(durationUnits)), entryNote)
+  }
+
+  function recordDuration(durationUnits: DurationObjectUnits, endInput?: DateInput, entryNote?: string) {
     const end = endInput ? toDateTime(endInput) : DateTime.now()
-    const duration = Duration.fromObject(durationUnits)
-    const start = end.minus(duration)
-    entries.value.push({ id: generateId(), start, end, note })
+    return addEntry(end.minus(Duration.fromObject(durationUnits)), end, entryNote)
   }
 
-  function recordTime(startInput: DateTime | string | number, endInput: DateTime | string | number, note?: string) {
-    const start = toDateTime(startInput)
-    const end = toDateTime(endInput)
-    entries.value.push({ id: generateId(), start, end, note })
+  function recordTime(startInput: DateInput, endInput: DateInput, entryNote?: string) {
+    return addEntry(toDateTime(startInput), toDateTime(endInput), entryNote)
   }
 
-  function updateEntry(id: string, updates: Partial<Pick<TrackerEntryRaw, 'start' | 'end' | 'note'>>) {
-    const entry = entries.value.find(e => e.id === id)
-    if (!entry) return
-    if (updates.start) entry.start = toDateTime(updates.start)
-    if (updates.end) entry.end = toDateTime(updates.end)
+  /** Returns false (with a warning) if the change would make the entry end before it starts */
+  function updateEntry(entryId: string, updates: { start?: DateInput; end?: DateInput; note?: string }): boolean {
+    const entry = entries.value.find(e => e.id === entryId)
+    if (!entry) return false
+    const start = updates.start !== undefined ? toDateTime(updates.start) : entry.start
+    const end = updates.end !== undefined ? toDateTime(updates.end) : entry.end
+    if (end < start) {
+      console.warn('useTimeTracker: update ignored because the entry would end before it starts')
+      return false
+    }
+    entry.start = start
+    entry.end = end
     if (updates.note !== undefined) entry.note = updates.note
+    return true
   }
 
-  function deleteEntry(id: string) {
-    const index = entries.value.findIndex(e => e.id === id)
+  function deleteEntry(entryId: string) {
+    const index = entries.value.findIndex(e => e.id === entryId)
     if (index !== -1) entries.value.splice(index, 1)
   }
 
   const computedEntries = computed<TrackerEntryComputed[]>(() => {
     return entries.value.map(({ id, start, end, note }) => {
       const duration = end.diff(start)
-      return {
-        id,
-        start,
-        end,
-        note,
-        duration,
-        totalSeconds: duration.as('seconds')
-      }
+      return { id, start, end, note, duration, totalSeconds: duration.as('seconds') }
     })
   })
 
-  const groupedByDay = computed(() =>
-    groupEntriesBy(computedEntries.value, e => e.start.toISODate() ?? 'invalid-date')
-  )
+  const groupedByDay = computed(() => groupEntriesBy(computedEntries.value, e => getDateKey(e.start, 1)))
+  const groupedByWeek = computed(() => groupEntriesBy(computedEntries.value, e => getDateKey(e.start, 2, weekStart)))
+  const groupedByMonth = computed(() => groupEntriesBy(computedEntries.value, e => getDateKey(e.start, 3)))
 
-  const groupedByWeek = computed(() =>
-    groupEntriesBy(computedEntries.value, e => e.start.toFormat("kkkk-'W'WW"))
-  )
+  // `today` follows the shared current-day ref, so these roll over at midnight
+  const today = computed(() => DateTime.fromISO(currentDay.value))
+  const entriesToday = computed(() => groupedByDay.value[getDateKey(today.value, 1)])
+  const entriesYesterday = computed(() => groupedByDay.value[getDateKey(today.value.minus({ days: 1 }), 1)])
+  const entriesThisWeek = computed(() => groupedByWeek.value[getDateKey(today.value, 2, weekStart)])
+  const entriesLastWeek = computed(() => groupedByWeek.value[getDateKey(today.value.minus({ weeks: 1 }), 2, weekStart)])
+  const entriesThisMonth = computed(() => groupedByMonth.value[getDateKey(today.value, 3)])
+  const entriesLastMonth = computed(() => groupedByMonth.value[getDateKey(today.value.minus({ months: 1 }), 3)])
 
-  const groupedByMonth = computed(() =>
-    groupEntriesBy(computedEntries.value, e => e.start.toFormat("yyyy-MM"))
-  )
+  const dailyStats = computed<StatsSummary>(() => computeEntryStats(Object.values(groupedByDay.value), 'totalSeconds'))
+  const weeklyStats = computed<StatsSummary>(() => computeEntryStats(Object.values(groupedByWeek.value), 'totalSeconds'))
+  const monthlyStats = computed<StatsSummary>(() => computeEntryStats(Object.values(groupedByMonth.value), 'totalSeconds'))
+  const allTimeStats = computed<StatsSummary>(() => computeEntryStats(computedEntries.value, 'totalSeconds'))
 
-  const entriesToday = computed(() => groupedByDay.value[DateTime.now().toISODate() ?? ''])
-  const entriesYesterday = computed(() => groupedByDay.value[DateTime.now().minus({ days: 1 }).toISODate() ?? ''])
-  const entriesThisWeek = computed(() => groupedByWeek.value[DateTime.now().toFormat("kkkk-'W'WW")])
-  const entriesThisMonth = computed(() => groupedByMonth.value[DateTime.now().toFormat("yyyy-MM")])
-  const entriesLastWeek = computed(() => {
-    const lastWeekStart = DateTime.now().minus({ weeks: 1 }).startOf('week')
-    const key = lastWeekStart.toFormat("kkkk-'W'WW")
-    return groupedByWeek.value[key]
+  // --- Streaks: consecutive days with at least one entry ---
+  const streaks = computed(() => {
+    const days = Object.keys(groupedByDay.value).sort()
+    let best = 0
+    let run = 0
+    let prev: DateTime | null = null
+    for (const key of days) {
+      const day = DateTime.fromISO(key)
+      run = prev && day.diff(prev, 'days').days === 1 ? run + 1 : 1
+      if (run > best) best = run
+      prev = day
+    }
+    // the current streak is still alive if its last day is today or yesterday
+    const last = days.length ? DateTime.fromISO(days[days.length - 1]) : null
+    const gap = last ? today.value.diff(last, 'days').days : Infinity
+    return { current: gap <= 1 ? run : 0, best }
   })
+  const currentStreak = computed(() => streaks.value.current)
+  const bestStreak = computed(() => streaks.value.best)
 
-  const entriesLastMonth = computed(() => {
-    const lastMonthStart = DateTime.now().minus({ months: 1 }).startOf('month')
-    const key = lastMonthStart.toFormat('yyyy-MM')
-    return groupedByMonth.value[key]
-  })
-
-
-  const dailyStats = computed(() => computeStats(groupedByDay.value))
-  const weeklyStats = computed(() => computeStats(groupedByWeek.value))
-  const monthlyStats = computed(() => computeStats(groupedByMonth.value))
-  const allTimeStats = computed(() => computeEntryStats(computedEntries.value))
-
+  // --- Live timer ---
   const currentElapsed = ref(0)
   const startedAt = ref(0)
   const endedAt = ref(0)
   const currentNote = ref("")
 
-  const onTick = (delta:number) =>{
+  const onTick = (delta: number) => {
     currentElapsed.value += delta
   }
 
-  const run = (note?:string) => {
-    if(isRunning.value) return
-    if(note) currentNote.value = note
+  const { run: runTick, stop: stopTick, isRunning } = useTimeTickShared({ onTick })
+
+  const run = (runNote?: string) => {
+    if (isRunning.value) return
+    if (runNote) currentNote.value = runNote
     endedAt.value = 0
-    startedAt.value = new Date().getDate()
+    currentElapsed.value = 0
+    startedAt.value = Date.now()
     runTick()
   }
 
-  const stop = (note?:string) => {
-    if(!isRunning.value) return
+  /** Stops the live timer and records it; returns the new entry's id */
+  const stop = (stopNote?: string) => {
+    if (!isRunning.value) return null
     stopTick()
-    if(note) currentNote.value = note
-    endedAt.value = new Date().getDate()
-    recordTime(startedAt.value,endedAt.value,currentNote.value)
+    if (stopNote) currentNote.value = stopNote
+    endedAt.value = Date.now()
+    const entryId = recordTime(startedAt.value, endedAt.value, currentNote.value)
     resetTimer()
+    return entryId
   }
 
   const resetTimer = () => {
@@ -128,10 +148,42 @@ export function useTimeTracker(initialId?: string, initialLabel?: string) {
     currentNote.value = ""
   }
 
-  const { run:runTick, stop:stopTick,isRunning } = useTimeTickShared({ onTick })
+  // --- Persistence ---
+  function toJSON(): TimeTrackerJSON {
+    return {
+      ...metaFunctions.toJSON(),
+      id: id.value,
+      label: label.value,
+      note: note.value,
+      tags: [...tags.value],
+      entries: entries.value.map(e => ({
+        id: e.id,
+        start: e.start.toMillis(),
+        end: e.end.toMillis(),
+        note: e.note,
+      })),
+    }
+  }
+
+  function loadFromJSON(data: TimeTrackerJSON) {
+    if (!data || typeof data !== 'object') return
+    const { entries: rawEntries, ...metaData } = data
+    metaFunctions.fromJSON(metaData as Parameters<typeof metaFunctions.fromJSON>[0])
+    entries.value = Array.isArray(rawEntries)
+      ? rawEntries.map(e => ({
+          id: e.id || generateId(),
+          start: toDateTime(e.start),
+          end: toDateTime(e.end),
+          note: e.note,
+        }))
+      : []
+  }
 
   return {
-    trackerId:id.value,
+    /** Reactive tracker id */
+    id,
+    /** @deprecated plain string snapshot of the id; use `id` */
+    trackerId: id.value,
     label,
     entries,
     record,
@@ -153,16 +205,25 @@ export function useTimeTracker(initialId?: string, initialLabel?: string) {
     weeklyStats,
     monthlyStats,
     allTimeStats,
+    currentStreak,
+    bestStreak,
     meta,
     tags,
     note,
     ...metaFunctions,
+    toJSON,
+    loadFromJSON,
     run,
     stop,
-    isRunning
+    resetTimer,
+    isRunning,
+    startedAt,
+    currentElapsed,
+    currentNote
   }
 }
 
+export type UseTimeTracker = ReturnType<typeof useTimeTracker>
 
 // --- Helper ---
 function groupEntriesBy(
@@ -170,56 +231,11 @@ function groupEntriesBy(
   keyFn: (entry: TrackerEntryComputed) => string
 ): Record<string, TrackerGroup> {
   const groups: Record<string, TrackerGroup> = {}
-
   for (const entry of entries) {
     const key = keyFn(entry)
-
-    if (!groups[key]) {
-      groups[key] = {
-        date: key,
-        entries: [],
-        totalSeconds: 0
-      }
-    }
-
+    if (!groups[key]) groups[key] = { date: key, entries: [], totalSeconds: 0 }
     groups[key].entries.push(entry)
     groups[key].totalSeconds += entry.totalSeconds
   }
-
   return groups
 }
-
-function computeStats(groups: Record<string, TrackerGroup>) {
-  const totals = Object.values(groups).map(g => g.totalSeconds)
-
-  if (totals.length === 0) {
-    return { min: 0, max: 0, avg: 0, total: 0, count: 0 }
-  }
-
-  const total = totals.reduce((sum, v) => sum + v, 0)
-  const min = Math.min(...totals)
-  const max = Math.max(...totals)
-  const avg = total / totals.length
-  const count = totals.length
-
-  return { min, max, avg, total, count }
-}
-
-function computeEntryStats(entries: TrackerEntryComputed[]): StatsSummary {
-  const totals = entries.map(e => e.totalSeconds)
-
-  if (totals.length === 0) {
-    return { min: 0, max: 0, avg: 0, total: 0, count: 0 }
-  }
-
-  const total = totals.reduce((sum, v) => sum + v, 0)
-  const min = Math.min(...totals)
-  const max = Math.max(...totals)
-  const avg = total / totals.length
-  const count = totals.length
-
-  return { min, max, avg, total, count }
-}
-
-
-

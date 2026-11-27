@@ -1,85 +1,117 @@
-import { defineComponent, PropType, computed } from 'vue'
+import { defineComponent, PropType, computed, MaybeRefOrGetter } from 'vue'
 import { Duration } from 'luxon'
-import { 
+import {
   useDurationDisplay,
   useDurationDisplayFromMilliseconds,
   useDurationDisplayFromSeconds,
   useDurationDisplayFromMinutes,
   useDurationDisplayFromHours,
   useDurationDisplayFromDays,
-  useDurationDisplayFromWeeks
+  useDurationDisplayFromWeeks,
+  DurationDisplayOptions,
 } from './index'
 
-export interface DurationDisplayOptions {
-  useWeek: boolean
-}
+export type { DurationDisplayOptions } from './index'
+
+type DurationDisplayState = ReturnType<typeof useDurationDisplay>
 
 export interface DurationDisplaySlotProps {
   normalized: Duration
+  isNegative: boolean
+  years: number
+  months: number
+  weeks: number
   days: number
   hours: number
   minutes: number
   seconds: number
   milliseconds: number
-  display: {
-    weeks: string
-    days: string
-    hours: string
-    minutes: string
-    seconds: string
-    milliseconds: string
-    timer: string
-    timerMilli: string
-    normal: string
-    bahasa: string
-  }
+  display: DurationDisplayState['display']['value']
   asMilliseconds: number
   asSeconds: number
   asMinutes: number
   asHours: number
   asDays: number
   asWeeks: number
+  asMonths: number
+  asYears: number
   formatted: string
   formattedToMilli: string
   humanLike: string
   bahasa: string
+  localized: string
 }
 
-// Helper function to unwrap computed refs
-function createSlotProps(durationDisplay: ReturnType<typeof useDurationDisplay>): DurationDisplaySlotProps {
+// Unwrap the composable's refs into plain slot props
+function createSlotProps(d: DurationDisplayState): DurationDisplaySlotProps {
   return {
-    normalized: durationDisplay.normalized.value,
-    days: durationDisplay.days.value,
-    hours: durationDisplay.hours.value,
-    minutes: durationDisplay.minutes.value,
-    seconds: durationDisplay.seconds.value,
-    milliseconds: durationDisplay.milliseconds.value,
-    display: durationDisplay.display.value,
-    asMilliseconds: durationDisplay.asMilliseconds.value,
-    asSeconds: durationDisplay.asSeconds.value,
-    asMinutes: durationDisplay.asMinutes.value,
-    asHours: durationDisplay.asHours.value,
-    asDays: durationDisplay.asDays.value,
-    asWeeks: durationDisplay.asWeeks.value,
-    formatted: durationDisplay.formatted.value,
-    formattedToMilli: durationDisplay.formattedToMilli.value,
-    humanLike: durationDisplay.humanLike.value,
-    bahasa: durationDisplay.bahasa.value
+    normalized: d.normalized.value,
+    isNegative: d.isNegative.value,
+    years: d.years.value,
+    months: d.months.value,
+    weeks: d.weeks.value,
+    days: d.days.value,
+    hours: d.hours.value,
+    minutes: d.minutes.value,
+    seconds: d.seconds.value,
+    milliseconds: d.milliseconds.value,
+    display: d.display.value,
+    asMilliseconds: d.asMilliseconds.value,
+    asSeconds: d.asSeconds.value,
+    asMinutes: d.asMinutes.value,
+    asHours: d.asHours.value,
+    asDays: d.asDays.value,
+    asWeeks: d.asWeeks.value,
+    asMonths: d.asMonths.value,
+    asYears: d.asYears.value,
+    formatted: d.formatted.value,
+    formattedToMilli: d.formattedToMilli.value,
+    humanLike: d.humanLike.value,
+    bahasa: d.bahasa.value,
+    localized: d.localized.value,
   }
 }
 
+const optionsProp = {
+  type: Object as PropType<DurationDisplayOptions>,
+  default: () => ({ useWeek: false }),
+}
+
+/** Builds a renderless component that feeds one numeric prop into a display composable */
+function numericDurationComponent<P extends string>(
+  name: string,
+  prop: P,
+  composable: (value: MaybeRefOrGetter<number>, options: MaybeRefOrGetter<DurationDisplayOptions>) => DurationDisplayState
+) {
+  return defineComponent({
+    name,
+    props: {
+      [prop]: { type: Number, required: true },
+      options: optionsProp,
+    } as unknown as { [K in P]: { type: NumberConstructor; required: true } } & { options: typeof optionsProp },
+    setup(rawProps, { slots }) {
+      // P is generic here, so read props loosely; the public prop types above stay exact
+      const props = rawProps as unknown as Record<string, any>
+      const state = composable(
+        computed(() => props[prop] as number),
+        computed(() => props.options as DurationDisplayOptions)
+      )
+      const slotProps = computed(() => createSlotProps(state))
+      return () => slots.default?.(slotProps.value)
+    },
+  })
+}
+
 /**
- * Renderless component for displaying duration information using Luxon Duration
- * 
+ * Renderless component for displaying a Luxon Duration
+ *
  * @example
  * ```vue
  * <DurationDisplay :duration="myDuration" :options="{ useWeek: true }">
  *   <template #default="{ display, formatted, humanLike }">
- *     <div>
- *       <p>Timer: {{ formatted }}</p>
- *       <p>Human readable: {{ humanLike }}</p>
- *       <p>Hours: {{ display.hours }}</p>
- *     </div>
+ *     <p>Timer: {{ formatted }}</p>
+ *     <p>Human readable: {{ humanLike }}</p>
+ *     <p>Hours: {{ display.hours }}</p>
  *   </template>
  * </DurationDisplay>
  * ```
@@ -87,225 +119,45 @@ function createSlotProps(durationDisplay: ReturnType<typeof useDurationDisplay>)
 export const DurationDisplay = defineComponent({
   name: 'DurationDisplay',
   props: {
-    /**
-     * Luxon Duration object to display
-     */
+    /** Luxon Duration object to display */
     duration: {
       type: Object as PropType<Duration>,
-      default: () => Duration.fromMillis(0)
+      default: () => Duration.fromMillis(0),
     },
-    /**
-     * Display options
-     */
-    options: {
-      type: Object as PropType<DurationDisplayOptions>,
-      default: () => ({ useWeek: false })
-    }
+    /** Display options */
+    options: optionsProp,
   },
   setup(props, { slots }) {
-    const durationDisplay = useDurationDisplay(
+    const state = useDurationDisplay(
       computed(() => props.duration),
       computed(() => props.options)
     )
-
-    // Create unwrapped slot props
-    const slotProps = computed(() => createSlotProps(durationDisplay))
-
-    return () => {
-      return slots.default?.(slotProps.value)
-    }
-  }
+    const slotProps = computed(() => createSlotProps(state))
+    return () => slots.default?.(slotProps.value)
+  },
 })
 
 /**
- * Renderless component for displaying duration from milliseconds
- * 
+ * Renderless component for displaying a duration given in milliseconds
+ *
  * @example
  * ```vue
  * <DurationDisplayFromMilliseconds :milliseconds="5000">
- *   <template #default="{ formatted, humanLike }">
- *     <span>{{ humanLike }}</span>
- *   </template>
+ *   <template #default="{ humanLike }"><span>{{ humanLike }}</span></template>
  * </DurationDisplayFromMilliseconds>
  * ```
  */
-export const DurationDisplayFromMilliseconds = defineComponent({
-  name: 'DurationDisplayFromMilliseconds',
-  props: {
-    /**
-     * Milliseconds to convert and display
-     */
-    milliseconds: {
-      type: Number,
-      required: true
-    },
-    /**
-     * Display options
-     */
-    options: {
-      type: Object as PropType<DurationDisplayOptions>,
-      default: () => ({ useWeek: false })
-    }
-  },
-  setup(props, { slots }) {
-    const durationDisplay = useDurationDisplayFromMilliseconds(
-      computed(() => props.milliseconds),
-      computed(() => props.options)
-    )
-
-    // Create unwrapped slot props
-    const slotProps = computed(() => createSlotProps(durationDisplay))
-
-    return () => {
-      return slots.default?.(slotProps.value)
-    }
-  }
-})
-
-/**
- * Renderless component for displaying duration from seconds
- */
-export const DurationDisplayFromSeconds = defineComponent({
-  name: 'DurationDisplayFromSeconds',
-  props: {
-    seconds: {
-      type: Number,
-      required: true
-    },
-    options: {
-      type: Object as PropType<DurationDisplayOptions>,
-      default: () => ({ useWeek: false })
-    }
-  },
-  setup(props, { slots }) {
-    const durationDisplay = useDurationDisplayFromSeconds(
-      computed(() => props.seconds),
-      computed(() => props.options)
-    )
-
-    const slotProps = computed(() => createSlotProps(durationDisplay))
-
-    return () => {
-      return slots.default?.(slotProps.value)
-    }
-  }
-})
-
-/**
- * Renderless component for displaying duration from minutes
- */
-export const DurationDisplayFromMinutes = defineComponent({
-  name: 'DurationDisplayFromMinutes',
-  props: {
-    minutes: {
-      type: Number,
-      required: true
-    },
-    options: {
-      type: Object as PropType<DurationDisplayOptions>,
-      default: () => ({ useWeek: false })
-    }
-  },
-  setup(props, { slots }) {
-    const durationDisplay = useDurationDisplayFromMinutes(
-      computed(() => props.minutes),
-      computed(() => props.options)
-    )
-
-    const slotProps = computed(() => createSlotProps(durationDisplay))
-
-    return () => {
-      return slots.default?.(slotProps.value)
-    }
-  }
-})
-
-/**
- * Renderless component for displaying duration from hours
- */
-export const DurationDisplayFromHours = defineComponent({
-  name: 'DurationDisplayFromHours',
-  props: {
-    hours: {
-      type: Number,
-      required: true
-    },
-    options: {
-      type: Object as PropType<DurationDisplayOptions>,
-      default: () => ({ useWeek: false })
-    }
-  },
-  setup(props, { slots }) {
-    const durationDisplay = useDurationDisplayFromHours(
-      computed(() => props.hours),
-      computed(() => props.options)
-    )
-
-    const slotProps = computed(() => createSlotProps(durationDisplay))
-
-    return () => {
-      return slots.default?.(slotProps.value)
-    }
-  }
-})
-
-/**
- * Renderless component for displaying duration from days
- */
-export const DurationDisplayFromDays = defineComponent({
-  name: 'DurationDisplayFromDays',
-  props: {
-    days: {
-      type: Number,
-      required: true
-    },
-    options: {
-      type: Object as PropType<DurationDisplayOptions>,
-      default: () => ({ useWeek: false })
-    }
-  },
-  setup(props, { slots }) {
-    const durationDisplay = useDurationDisplayFromDays(
-      computed(() => props.days),
-      computed(() => props.options)
-    )
-
-    const slotProps = computed(() => createSlotProps(durationDisplay))
-
-    return () => {
-      return slots.default?.(slotProps.value)
-    }
-  }
-})
-
-/**
- * Renderless component for displaying duration from weeks
- */
-export const DurationDisplayFromWeeks = defineComponent({
-  name: 'DurationDisplayFromWeeks',
-  props: {
-    weeks: {
-      type: Number,
-      required: true
-    },
-    options: {
-      type: Object as PropType<DurationDisplayOptions>,
-      default: () => ({ useWeek: false })
-    }
-  },
-  setup(props, { slots }) {
-    const durationDisplay = useDurationDisplayFromWeeks(
-      computed(() => props.weeks),
-      computed(() => props.options)
-    )
-
-    const slotProps = computed(() => createSlotProps(durationDisplay))
-
-    return () => {
-      return slots.default?.(slotProps.value)
-    }
-  }
-})
+export const DurationDisplayFromMilliseconds = numericDurationComponent('DurationDisplayFromMilliseconds', 'milliseconds', useDurationDisplayFromMilliseconds)
+/** Renderless component for displaying a duration given in seconds */
+export const DurationDisplayFromSeconds = numericDurationComponent('DurationDisplayFromSeconds', 'seconds', useDurationDisplayFromSeconds)
+/** Renderless component for displaying a duration given in minutes */
+export const DurationDisplayFromMinutes = numericDurationComponent('DurationDisplayFromMinutes', 'minutes', useDurationDisplayFromMinutes)
+/** Renderless component for displaying a duration given in hours */
+export const DurationDisplayFromHours = numericDurationComponent('DurationDisplayFromHours', 'hours', useDurationDisplayFromHours)
+/** Renderless component for displaying a duration given in days */
+export const DurationDisplayFromDays = numericDurationComponent('DurationDisplayFromDays', 'days', useDurationDisplayFromDays)
+/** Renderless component for displaying a duration given in weeks */
+export const DurationDisplayFromWeeks = numericDurationComponent('DurationDisplayFromWeeks', 'weeks', useDurationDisplayFromWeeks)
 
 // Export all components as default for convenience
 export default {
@@ -315,5 +167,5 @@ export default {
   DurationDisplayFromMinutes,
   DurationDisplayFromHours,
   DurationDisplayFromDays,
-  DurationDisplayFromWeeks
+  DurationDisplayFromWeeks,
 }

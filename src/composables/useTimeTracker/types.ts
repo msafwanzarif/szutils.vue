@@ -1,5 +1,10 @@
-import { DateTime, Duration, DurationObjectUnits } from "luxon"
-import { ComputedRef, Ref } from "vue"
+import { DateTime, Duration } from "luxon"
+import type { WeekStart } from "../../utility"
+
+export interface TimeTrackerOptions {
+  /** First day of the week for weekly grouping: 1 (Monday, default) … 7 (Sunday) */
+  weekStart?: WeekStart
+}
 
 export interface TrackerEntryRaw {
   id: string
@@ -31,33 +36,18 @@ export interface StatsSummary {
   count: number
 }
 
-export interface UseTimeTracker {
-  trackerId: string
-  label: Ref<string | undefined>
-  entries: Ref<TrackerEntryRaw[]>
-
-  record: (start: DateTime | string | number, durationUnits: DurationObjectUnits, note?: string) => void
-  recordDuration: (durationUnits: DurationObjectUnits, end?: DateTime | string | number, note?: string) => void
-  recordTime: (start: DateTime | string | number, end: DateTime | string | number, note?: string) => void
-
-  updateEntry: (id: string, updates: Partial<Pick<TrackerEntryRaw, 'start' | 'end' | 'note'>>) => void
-  deleteEntry: (id: string) => void
-
-  computedEntries: ComputedRef<TrackerEntryComputed[]>
-  groupedByDay: ComputedRef<Record<string, TrackerGroup>>
-  groupedByWeek: ComputedRef<Record<string, TrackerGroup>>
-  groupedByMonth: ComputedRef<Record<string, TrackerGroup>>
-
-  entriesToday: ComputedRef<TrackerGroup | undefined>
-  entriesYesterday: ComputedRef<TrackerGroup | undefined>
-  entriesThisWeek: ComputedRef<TrackerGroup | undefined>
-  entriesLastWeek: ComputedRef<TrackerGroup | undefined>
-  entriesThisMonth: ComputedRef<TrackerGroup | undefined>
-  entriesLastMonth: ComputedRef<TrackerGroup | undefined>
-
-
-  dailyStats: ComputedRef<StatsSummary>
-  weeklyStats: ComputedRef<StatsSummary>
-  monthlyStats: ComputedRef<StatsSummary>
-  allTimeStats: ComputedRef<StatsSummary>
+/** Serialised form from `toJSON()`; custom meta keys are stored alongside */
+export interface TimeTrackerJSON {
+  id: string
+  label: string
+  note: string
+  tags: string[]
+  entries: {
+    id: string
+    /** epoch milliseconds (ISO strings are also accepted when loading) */
+    start: number | string
+    end: number | string
+    note?: string
+  }[]
+  [customMeta: string]: unknown
 }

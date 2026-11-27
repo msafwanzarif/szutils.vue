@@ -1,20 +1,51 @@
-import { ref, computed, MaybeRefOrGetter, watch, toValue, onMounted, Ref, nextTick } from 'vue'
+import { ref, computed, MaybeRefOrGetter, watch, toValue, Ref, nextTick, effectScope, EffectScope, getCurrentScope, onScopeDispose } from 'vue'
 import { DateTime } from 'luxon'
-import { toDateTime, generateId, getDateKey, computeEntryStats, computeReversedRanges, findFromRange } from '../../utility'
-import type { HabitEntry, ComputedEntry, GoalRecord, OffDayRecord, GoalRange, OffDayRange, UseHabitTracker, GroupRecord, HabitTrackerJSON, HabitTrackerOptions } from './types'
+import { toDateTime, generateId, getDateKey, startOfPeriod, endOfPeriod, computeEntryStats, computeReversedRanges, findFromRange, useCurrentDay, WeekStart } from '../../utility'
+import type { HabitEntry, ComputedEntry, GoalRecord, OffDayRecord, GoalRange, OffDayRange, UseHabitTracker, GroupRecord, HabitTrackerJSON, HabitTrackerOptions, UpdateRepPayload } from './types'
 import type { UseFirebaseDoc } from '../useFirebaseDoc'
 
 const trackers: Map<string, UseHabitTracker> = new Map()
 
+/** One set of sync watchers per tracker id, shared by every caller using the same Firebase doc */
+const syncs = new Map<string, { doc?: UseFirebaseDoc; scope: EffectScope; users: number }>()
+
+function attachSync(tracker: UseHabitTracker, options: HabitTrackerOptions) {
+  const { syncWithFirebase, firebaseDoc, allowOffline } = options
+  let sync = syncs.get(tracker.id)
+  if (sync && sync.doc === firebaseDoc) {
+    sync.users++
+  } else {
+    // a different doc replaces the old watchers instead of adding a second set
+    sync?.scope.stop()
+    const scope = effectScope(true)
+    scope.run(() => setWatcher(tracker.toJSON, tracker.loadFromJSON, tracker.loading, tracker.currentVersion, tracker.dbVersion, syncWithFirebase, firebaseDoc, allowOffline))
+    sync = { doc: firebaseDoc, scope, users: 1 }
+    syncs.set(tracker.id, sync)
+  }
+  const mine = sync
+  // works in components and in effect scopes such as Pinia setup stores
+  if (getCurrentScope()) {
+    onScopeDispose(() => {
+      mine.users--
+      if (mine.users <= 0 && syncs.get(tracker.id) === mine) {
+        mine.scope.stop()
+        syncs.delete(tracker.id)
+      }
+    })
+  }
+}
+
 export function useHabitTracker(initialId?:string, options: HabitTrackerOptions = {}): UseHabitTracker {
-  const { initialLabel, syncWithFirebase, firebaseDoc, allowOffline, skipWatcher } = options
+  const { initialLabel, skipWatcher } = options
+  const weekStart: WeekStart = options.weekStart ?? 1
+  const dateKey = (dt: DateTime, type: 1 | 2 | 3) => getDateKey(dt, type, weekStart)
+  const currentDay = useCurrentDay()
 
   if (initialId && trackers.has(initialId)) {
     const tracker = trackers.get(initialId) as UseHabitTracker
     if (tracker) {
       if (initialLabel) tracker.label.value = initialLabel
-      if (skipWatcher) return tracker
-      setWatcher(tracker.toJSON, tracker.loadFromJSON, tracker.loading, tracker.currentVersion, tracker.dbVersion, syncWithFirebase, firebaseDoc, allowOffline)
+      if (!skipWatcher) attachSync(tracker, options)
       return tracker
     }
   }
@@ -53,9 +84,9 @@ export function useHabitTracker(initialId?:string, options: HabitTrackerOptions 
           timestamp,
           reps: entry.reps,
           note: entry.note,
-          dayKey: getDateKey(timestamp, 1),
-          weekKey: getDateKey(timestamp, 2),
-          monthKey: getDateKey(timestamp, 3)
+          dayKey: dateKey(timestamp, 1),
+          weekKey: dateKey(timestamp, 2),
+          monthKey: dateKey(timestamp, 3)
         }
       })
       .sort((a, b) => a.timestamp.toMillis() - b.timestamp.toMillis())
@@ -65,12 +96,13 @@ export function useHabitTracker(initialId?:string, options: HabitTrackerOptions 
   const weeklyGroups = computed(() => buildGroups(2))
   const monthlyGroups = computed(() => buildGroups(3))
 
-  const entriesToday = computed(() => query.getEntries("today"))
-  const entriesYesterday = computed(() => query.getEntries("yesterday"))
-  const entriesThisWeek = computed(() => query.getEntries("week"))
-  const entriesLastWeek = computed(() => query.getEntries("lastWeek"))
-  const entriesThisMonth = computed(() => query.getEntries("month"))
-  const entriesLastMonth = computed(() => query.getEntries("lastMonth"))
+  // Reading currentDay makes these roll over at midnight
+  const entriesToday = computed(() => (currentDay.value, query.getEntries("today")))
+  const entriesYesterday = computed(() => (currentDay.value, query.getEntries("yesterday")))
+  const entriesThisWeek = computed(() => (currentDay.value, query.getEntries("week")))
+  const entriesLastWeek = computed(() => (currentDay.value, query.getEntries("lastWeek")))
+  const entriesThisMonth = computed(() => (currentDay.value, query.getEntries("month")))
+  const entriesLastMonth = computed(() => (currentDay.value, query.getEntries("lastMonth")))
 
   const entriesTodayRaw = computed(() => entriesToday.value?.entries ?? [])
   const entriesYesterdayRaw = computed(() => entriesYesterday.value?.entries ?? [])
@@ -86,13 +118,13 @@ export function useHabitTracker(initialId?:string, options: HabitTrackerOptions 
   const lifeTimeTotal = computed(() => allTimeStats.value.total)
   const personalBest = computed(() => allTimeStats.value.max)
 
-  const today = computed(() => query.getStatus(1))
-  const thisWeek = computed(() => query.getStatus(2))
-  const thisMonth = computed(() => query.getStatus(3))
+  const today = computed(() => (currentDay.value, query.getStatus(1)))
+  const thisWeek = computed(() => (currentDay.value, query.getStatus(2)))
+  const thisMonth = computed(() => (currentDay.value, query.getStatus(3)))
 
   function toggleOffDay(day: number, date?: DateTime | string | number | Date) {
     const dt = toDateTime(date)
-    const key = getDateKey(dt, 1)
+    const key = dateKey(dt, 1)
 
     const existing = offDayRecords.value.find(r => r.startDate === key)
 
@@ -105,7 +137,12 @@ export function useHabitTracker(initialId?:string, options: HabitTrackerOptions 
       }
       existing.days.sort((a, b) => a - b)
     } else {
-      offDayRecords.value.push({ startDate: key, days: [day] })
+      // start from the off-days already in effect on this date, then toggle
+      const inEffect = findFromRange(offDayRanges.value, key)?.days ?? []
+      const days = inEffect.includes(day)
+        ? inEffect.filter(d => d !== day)
+        : [...inEffect, day]
+      offDayRecords.value.push({ startDate: key, days: days.sort((a, b) => a - b) })
     }
   }
 
@@ -120,7 +157,7 @@ export function useHabitTracker(initialId?:string, options: HabitTrackerOptions 
 
   function setBreak(type: 1 | 2 | 3 = 1, date?: DateTime | string | number | Date) {
     const dt = toDateTime(date)
-    const key = getDateKey(dt, type)
+    const key = dateKey(dt, type)
 
     const list =
       type === 1 ? dayBreaks.value :
@@ -132,7 +169,21 @@ export function useHabitTracker(initialId?:string, options: HabitTrackerOptions 
     }
   }
 
+  function removeBreak(type: 1 | 2 | 3 = 1, date?: DateTime | string | number | Date) {
+    const key = dateKey(toDateTime(date), type)
+    const list = type === 1 ? dayBreaks : type === 2 ? weekBreaks : monthBreaks
+    list.value = list.value.filter(k => k !== key)
+  }
 
+  /** Adds or removes a break; returns true if the period is now a break */
+  function toggleBreak(type: 1 | 2 | 3 = 1, date?: DateTime | string | number | Date): boolean {
+    if (check.isBreak(date, type)) {
+      removeBreak(type, date)
+      return false
+    }
+    setBreak(type, date)
+    return true
+  }
 
   function recordRep(rep: number, note?: string, date?: DateTime | string | number | Date) {
     const d = toDateTime(date)
@@ -146,13 +197,14 @@ export function useHabitTracker(initialId?:string, options: HabitTrackerOptions 
     return entry.id
   }
 
-  function updateRep(id: string, payload: { reps?: number; timestamp?: DateTime | string | number | Date; note?: string }) {
+  function updateRep(id: string, payload: UpdateRepPayload) {
     const entry = entries.value.find(e => e.id === id)
     if (!entry) return
 
-    if (payload.reps) entry.reps = payload.reps
-    if (payload.timestamp) entry.timestamp = toDateTime(payload.timestamp)
-    if (payload.note) entry.note = payload.note
+    const reps = payload.reps ?? payload.rep
+    if (reps !== undefined) entry.reps = reps
+    if (payload.timestamp !== undefined) entry.timestamp = toDateTime(payload.timestamp)
+    if (payload.note !== undefined) entry.note = payload.note
   }
 
   function deleteRep(id: string) {
@@ -164,7 +216,7 @@ export function useHabitTracker(initialId?:string, options: HabitTrackerOptions 
 
   function setGoal(type: 1 | 2 | 3, target: number, date?: DateTime | string | number | Date) {
     const dt = toDateTime(date)
-    const key = getDateKey(dt, type)
+    const key = dateKey(dt, type)
     const goals =
       type === 1 ? dailyGoals.value :
         type === 2 ? weeklyGoals.value :
@@ -196,13 +248,13 @@ export function useHabitTracker(initialId?:string, options: HabitTrackerOptions 
         type === 1 ? dailyGoalsRanges.value :
           type === 2 ? weeklyGoalsRanges.value :
             monthlyGoalsRanges.value,
-        getDateKey(toDateTime(date), type)
+        dateKey(toDateTime(date), type)
       )?.target ?? 1,
 
     getCustomGroups: (type: 1 | 2 | 3, start?: DateTime, end?: DateTime) => {
       const groups = type === 1 ? dailyGroups.value : type === 2 ? weeklyGroups.value : monthlyGroups.value
-      const s = start ? getDateKey(start, type) : null
-      const e = end ? getDateKey(end, type) : null
+      const s = start ? dateKey(start, type) : null
+      const e = end ? dateKey(end, type) : null
       return groups.filter(g => (!s || g.key >= s) && (!e || g.key <= e))
     },
 
@@ -240,7 +292,7 @@ export function useHabitTracker(initialId?:string, options: HabitTrackerOptions 
         return query.getEntries(type, d)
       }
 
-      const key = getDateKey(dt, typeOrName as 1 | 2 | 3)
+      const key = dateKey(dt, typeOrName as 1 | 2 | 3)
       const group = (typeOrName === 1
         ? dailyGroups.value
         : typeOrName === 2
@@ -253,7 +305,7 @@ export function useHabitTracker(initialId?:string, options: HabitTrackerOptions 
 
     getStatus: (type: 1 | 2 | 3, date?: DateTime | string | number | Date) => {
       const now = toDateTime(date)
-      const key = getDateKey(now, type)
+      const key = dateKey(now, type)
 
       const group = (type === 1
         ? dailyGroups.value
@@ -262,7 +314,7 @@ export function useHabitTracker(initialId?:string, options: HabitTrackerOptions 
           : monthlyGroups.value
       ).find(g => g.key === key)
 
-      const prevKey = getDateKey(
+      const prevKey = dateKey(
         type === 1
           ? now.minus({ days: 1 })
           : type === 2
@@ -306,7 +358,7 @@ export function useHabitTracker(initialId?:string, options: HabitTrackerOptions 
 
         goal,
         progress,
-        isPassed: progress > (min ?? 0),
+        isPassed: meetsMinimum(progress, min),
         isSuccess: progress >= goal,
 
         best,
@@ -318,22 +370,22 @@ export function useHabitTracker(initialId?:string, options: HabitTrackerOptions 
 
   const check = {
     isBreakDay: (date?: DateTime | string | number | Date) =>
-      dayBreaks.value.includes(getDateKey(toDateTime(date), 1)),
+      dayBreaks.value.includes(dateKey(toDateTime(date), 1)),
 
     isBreakWeek: (date?: DateTime | string | number | Date) =>
-      weekBreaks.value.includes(getDateKey(toDateTime(date), 2)),
+      weekBreaks.value.includes(dateKey(toDateTime(date), 2)),
 
     isBreakMonth: (date?: DateTime | string | number | Date) =>
-      monthBreaks.value.includes(getDateKey(toDateTime(date), 3)),
+      monthBreaks.value.includes(dateKey(toDateTime(date), 3)),
 
     isBreak: (date?: DateTime | string | number | Date, type: 1 | 2 | 3 = 1) => {
-      const key = getDateKey(toDateTime(date), type)
+      const key = dateKey(toDateTime(date), type)
       return (type === 1 ? dayBreaks.value : type === 2 ? weekBreaks.value : monthBreaks.value).includes(key)
     },
 
     isOffDay: (date?: DateTime | string | number | Date): boolean => {
       const dt = toDateTime(date)
-      const key = getDateKey(dt, 1) // daily key format: 'YYYY-MM-DD'
+      const key = dateKey(dt, 1) // daily key format: 'YYYY-MM-DD'
       const weekday = dt.weekday    // Luxon: 1 (Mon) to 7 (Sun)
 
       const match = findFromRange(offDayRanges.value, key)
@@ -361,7 +413,7 @@ export function useHabitTracker(initialId?:string, options: HabitTrackerOptions 
     const grouped: Record<string, ComputedEntry[]> = {}
     const entries = computedEntries.value
     for (const entry of entries) {
-      const key = getDateKey(entry.timestamp, type)
+      const key = dateKey(entry.timestamp, type)
       if (!grouped[key]) grouped[key] = []
       grouped[key].push(entry)
     }
@@ -370,31 +422,38 @@ export function useHabitTracker(initialId?:string, options: HabitTrackerOptions 
     if (keys.length === 0) return []
 
     const first = toDateTime(entries[0].timestamp)
-    const last = toDateTime(entries[entries.length - 1].timestamp)
+    // run up to today (not just the last entry) so missed periods since then count
+    const lastEntry = toDateTime(entries[entries.length - 1].timestamp)
+    const todayDt = DateTime.fromISO(currentDay.value)
+    const last = lastEntry > todayDt ? lastEntry : todayDt
     const results = []
 
-    let cursor = first.startOf(type === 1 ? 'day' : type === 2 ? 'week' : 'month')
+    let cursor = startOfPeriod(first, type, weekStart)
+    const end = endOfPeriod(last, type, weekStart)
+    const currentKey = dateKey(todayDt, type)
     let passedStreak = 0
     let successStreak = 0
 
-    while (cursor <= last.endOf(type === 1 ? 'day' : type === 2 ? 'week' : 'month')) {
-      const key = getDateKey(cursor, type)
+    while (cursor <= end) {
+      const key = dateKey(cursor, type)
       const entries = grouped[key] || []
       const totalReps = entries.reduce((sum, e) => sum + e.reps, 0)
       const goal = query.getGoal(type, cursor)
       const min = type === 1 ? minDaily.value : type === 2 ? minWeekly.value : minMonthly.value
 
       const isOff = check.isBreak(cursor, type) || (type === 1 && check.isOffDay(cursor))
-      const passed = totalReps > min
+      const passed = meetsMinimum(totalReps, min)
       const success = totalReps >= goal
-      const missed = !passed && !isOff
+      // the current period isn't over yet: it can't be missed or break a streak
+      const inProgress = key === currentKey
+      const missed = !passed && !isOff && !inProgress
       const overtime = isOff && passed
 
       if (passed) passedStreak++
       else if (missed) passedStreak = 0
 
       if (success) successStreak++
-      else if (!isOff) successStreak = 0
+      else if (!isOff && !inProgress) successStreak = 0
 
       results.push({
         key,
@@ -541,10 +600,6 @@ export function useHabitTracker(initialId?:string, options: HabitTrackerOptions 
   }
 
 
-  onMounted(() => {
-    if(skipWatcher) return
-    setWatcher(toJSON, loadFromJSON, loading, currentVersion, dbVersion, syncWithFirebase, firebaseDoc, allowOffline)
-  })
 
   let exportValue = {
     id,
@@ -610,6 +665,8 @@ export function useHabitTracker(initialId?:string, options: HabitTrackerOptions 
     toggleOffDay,
     setOffDay,
     setBreak,
+    removeBreak,
+    toggleBreak,
 
     // status
     today,
@@ -624,77 +681,80 @@ export function useHabitTracker(initialId?:string, options: HabitTrackerOptions 
     loadFromJSON
   }
   trackers.set(id, exportValue)
+  if (!skipWatcher) attachSync(exportValue, options)
   return exportValue
 }
 
-function setWatcher(toJSON: () => HabitTrackerJSON, loadFromJSON: (json: HabitTrackerJSON) => void, loading: Ref<boolean>, currentVersion: Ref<number>, dbVersion: Ref<number>, syncWithFirebase?: MaybeRefOrGetter<boolean>, firebaseDoc?: UseFirebaseDoc, allowOffline?: boolean) {
+/** A period passes when it has at least one rep and reaches the minimum */
+function meetsMinimum(total: number, min: number): boolean {
+  return total > 0 && total >= min
+}
+
+/** Content of a tracker without its version, used to tell real edits from echoes */
+function contentFingerprint(json: HabitTrackerJSON): string {
+  const { currentVersion: _ignored, ...rest } = json
+  return JSON.stringify(rest)
+}
+
+function setWatcher(toJSON: () => HabitTrackerJSON, loadFromJSON: (json: HabitTrackerJSON) => void | Promise<void>, loading: Ref<boolean>, currentVersion: Ref<number>, dbVersion: Ref<number>, syncWithFirebase?: MaybeRefOrGetter<boolean>, firebaseDoc?: UseFirebaseDoc, allowOffline?: boolean) {
+  // Content last written to or loaded from Firebase. A change whose content matches
+  // is an echo of that sync, not a user edit, and is not saved again.
+  let lastSynced: string | null = null
+
+  function save(json: HabitTrackerJSON, fingerprint: string) {
+    lastSynced = fingerprint
+    firebaseDoc?.saveData(json).catch((err) => {
+      // allow the same content to be retried on the next change
+      if (lastSynced === fingerprint) lastSynced = null
+      console.error("Habit tracker: saving to Firebase failed", err)
+    })
+  }
+
+  function loadRemote(toLoad: HabitTrackerJSON) {
+    Promise.resolve(loadFromJSON(toLoad)).then(() => {
+      lastSynced = contentFingerprint(toJSON())
+    })
+  }
+
   watch(
     () => toJSON(),
     (json: HabitTrackerJSON) => {
       if (loading.value) return
-      if (!currentVersion.value) return currentVersion.value = 1
+      const fingerprint = contentFingerprint(json)
+      if (fingerprint === lastSynced) return
+      const newVersion = Date.now()
+      currentVersion.value = newVersion
       if (firebaseDoc) {
-        if (dbVersion.value == currentVersion.value) return dbVersion.value = 0
-        let newVersion = Date.now()
-        currentVersion.value = newVersion
         json.currentVersion = newVersion
-        let { canWrite, isSet } = firebaseDoc
-        if (toValue(syncWithFirebase) && canWrite.value && isSet.value) {
-          console.log("saving to firebase", toValue(syncWithFirebase))
-          firebaseDoc?.saveData(json)
-        }
-      }
-      else {
-        let newVersion = Date.now()
-        currentVersion.value = newVersion
+        const { canWrite, isSet } = firebaseDoc
+        if (toValue(syncWithFirebase) && canWrite.value && isSet.value) save(json, fingerprint)
       }
     },
     { deep: true }
   )
   if (firebaseDoc) {
-    //console.log("setting watchers")
     const { data } = firebaseDoc
-    dbVersion.value = data.value?.currentVersion
-    watch(
-      data,
-      (data) => {
-        const toLoad = data as HabitTrackerJSON
-        if(!toValue(syncWithFirebase)) return
-        if(allowOffline && toLoad?.currentVersion && toLoad?.currentVersion < currentVersion.value){
-          console.log("saving to firebase")
-          let json = toJSON()
-          json.currentVersion = currentVersion.value
-          firebaseDoc?.saveData(json)
-          return
-        } 
-        if(toLoad?.currentVersion === currentVersion.value) return
-        //console.log("data changed", toLoad)
-        if (toLoad) dbVersion.value = toLoad.currentVersion || 0
-        if (toValue(syncWithFirebase) && toLoad && (toLoad.currentVersion !== currentVersion.value)) {
-          console.log("syncing from firebase", toLoad)
-          loadFromJSON(toLoad)
-        }
-      },
-      { deep: true, immediate: true }
-    )
+
+    function syncFromRemote(toLoad: HabitTrackerJSON | null) {
+      if (!toValue(syncWithFirebase)) return
+      if (allowOffline && toLoad?.currentVersion && toLoad.currentVersion < currentVersion.value) {
+        // local copy is newer (edited offline): push it up
+        const json = toJSON()
+        json.currentVersion = currentVersion.value
+        save(json, contentFingerprint(json))
+        return
+      }
+      if (!toLoad || toLoad.currentVersion === currentVersion.value) return
+      dbVersion.value = toLoad.currentVersion || 0
+      loadRemote(toLoad)
+    }
+
+    dbVersion.value = data.value?.currentVersion || 0
+    watch(data, (d) => syncFromRemote(d as HabitTrackerJSON | null), { deep: true, immediate: true })
     watch(
       () => toValue(syncWithFirebase),
       (shouldSync) => {
-        if(!shouldSync) return
-        const toLoad = data.value as HabitTrackerJSON
-        if(allowOffline && toLoad?.currentVersion && toLoad?.currentVersion < currentVersion.value){
-          console.log("saving to firebase")
-          let json = toJSON()
-          json.currentVersion = currentVersion.value
-          firebaseDoc?.saveData(json)
-          return
-        } 
-        if(toLoad?.currentVersion === currentVersion.value) return
-        if (toLoad) dbVersion.value = toLoad.currentVersion || 0
-        if (shouldSync && toLoad && (toLoad.currentVersion !== currentVersion.value)) {
-          console.log("syncing from firebase", toLoad)
-          loadFromJSON(toLoad)
-        }
+        if (shouldSync) syncFromRemote(data.value as HabitTrackerJSON | null)
       }
     )
   }

@@ -1,6 +1,7 @@
 import type { Ref, ComputedRef, MaybeRefOrGetter } from 'vue'
 import type { DateTime } from 'luxon'
-import { UseFirebaseDoc } from '../useFirebaseDoc'
+import type { UseFirebaseDoc } from '../useFirebaseDoc'
+import type { WeekStart } from '../../utility'
 
 export interface HabitTrackerOptions{
   initialLabel?: string
@@ -8,6 +9,16 @@ export interface HabitTrackerOptions{
   firebaseDoc?: UseFirebaseDoc
   allowOffline?: boolean
   skipWatcher?: boolean
+  /** First day of the week for weekly goals/breaks: 1 (Monday, default) … 7 (Sunday) */
+  weekStart?: WeekStart
+}
+
+export interface UpdateRepPayload {
+  reps?: number
+  /** @deprecated use `reps` */
+  rep?: number
+  note?: string
+  timestamp?: DateTime | string | number | Date
 }
 
 export interface HabitEntry {
@@ -194,8 +205,9 @@ export interface UseHabitTracker {
   thisWeek: ComputedRef<StatusSummary>
   thisMonth: ComputedRef<StatusSummary>
   // Methods
-  recordRep(rep: number, note?: string, timestamp?: DateTime | string | number | Date): void
-  updateRep(id: string, data: { rep?: number; note?: string; timestamp?: DateTime | string | number | Date }): void
+  /** Returns the new entry's id */
+  recordRep(rep: number, note?: string, timestamp?: DateTime | string | number | Date): string
+  updateRep(id: string, data: UpdateRepPayload): void
   deleteRep(id: string): void
 
   setGoal(type: 1 | 2 | 3, target: number, date?: DateTime | string | number | Date): void
@@ -207,6 +219,9 @@ export interface UseHabitTracker {
   setOffDay(startDate: string, days: number[]): void
   toggleOffDay(day: number, date?: DateTime | string | number | Date): void
   setBreak(type: 1 | 2 | 3, date?: DateTime | string | number | Date): void
+  removeBreak(type: 1 | 2 | 3, date?: DateTime | string | number | Date): void
+  /** Returns true if the period is now a break */
+  toggleBreak(type: 1 | 2 | 3, date?: DateTime | string | number | Date): boolean
   getEntries(typeOrName: 1 | 2 | 3 | string, date?: DateTime | string | number | Date): GroupRecord
   // Scopes
   query: {

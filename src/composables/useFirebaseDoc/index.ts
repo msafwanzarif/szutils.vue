@@ -1,123 +1,206 @@
-import { ref, computed, watch, Ref, ComputedRef } from 'vue'
-import { doc, getDoc, setDoc, DocumentData, DocumentReference } from 'firebase/firestore'
+import { ref, computed, watch, Ref, ComputedRef, shallowRef, getCurrentScope, onScopeDispose } from 'vue'
+import { doc, getDoc, setDoc, updateDoc, deleteDoc, refEqual, DocumentData, DocumentReference, UpdateData } from 'firebase/firestore'
 import { useFirebaseDb } from '../useFirebaseDb'
-import { useFirebaseDocListener } from '../useFirebaseDocListener'
+import { acquireDocListener, DocListenerHandle } from '../useFirebaseDocListener'
 
-export interface UseFirebaseDocOptions {
+export interface UseFirebaseDocOptions<T extends DocumentData = DocumentData> {
   projectId?: string
+  /**
+   * Minimum gap between writes. A save inside this window is not dropped:
+   * the newest data is kept and written once the window ends.
+   */
   writeDebounceMs?: number
   mergeOnSave?: boolean
-  onUpdate?: (data: DocumentData | null) => void
+  /**
+   * After a failed write, `canWrite` turns false; it turns true again after this
+   * many ms (default 5000), or straight away after any successful write.
+   * Set 0 to stay false until the document or user changes.
+   */
+  canWriteRetryMs?: number
+  onUpdate?: (data: T | null) => void
 }
 
-export type UseFirebaseDoc = ReturnType<typeof useFirebaseDb> & {
+export type UseFirebaseDoc<T extends DocumentData = DocumentData> = ReturnType<typeof useFirebaseDb> & {
   docRef: ComputedRef<DocumentReference | null>
-  data: ComputedRef<DocumentData | null>
+  data: ComputedRef<T | null>
+  /** true once the current document's first snapshot (or an error) has arrived */
+  ready: ComputedRef<boolean>
   loading: Ref<boolean>
   error: Ref<string | null>
   exists: ComputedRef<boolean>
   path: ComputedRef<string>
-  canWrite: Ref<boolean>,
-  saveData: (newData: DocumentData) => Promise<void>
-  getData: () => Promise<DocumentData | null>
-  changeDoc: (path:string,...pathSegments:string[]) => void
-  changeProject: (projectId:string) => void
+  canWrite: Ref<boolean>
+  saveData(newData: T): Promise<void>
+  getData(): Promise<T | null>
+  /** Update some fields; use Firestore's `deleteField()` as a value to remove one. Fails if the doc doesn't exist. */
+  updateFields(fields: UpdateData<T>): Promise<void>
+  /** Delete the document */
+  deleteData(): Promise<void>
+  changeDoc(path: string, ...pathSegments: string[]): void
+  changeProject(projectId: string): void
 }
 
-export function useFirebaseDoc(options: UseFirebaseDocOptions,inititalPath:string,...pathSegments:string[]): UseFirebaseDoc {
+type PendingWrite = {
+  ref: DocumentReference
+  data: DocumentData
+  waiters: { resolve: () => void; reject: (err: unknown) => void }[]
+}
+
+export function useFirebaseDoc<T extends DocumentData = DocumentData>(
+  options: UseFirebaseDocOptions<T>,
+  inititalPath: string,
+  ...pathSegments: string[]
+): UseFirebaseDoc<T> {
   const { projectId, mergeOnSave = true, onUpdate } = options
+  const CAN_WRITE_RETRY_MS = options.canWriteRetryMs ?? 5000
 
   // Make collection and document IDs reactive
   const currentPath = ref(inititalPath)
   const currentPathSegments = ref(pathSegments)
 
-  // Use the base Firebase composable
+  // Use the base Firebase composable (it picks up the requested project when it's configured)
   const firebase = useFirebaseDb(projectId)
-  
-  // Document data state
-  let data = computed(() => docRef.value? useFirebaseDocListener(docRef.value, loading, error).value as DocumentData | null : null)
+
   const loading = ref(false)
   const error = ref<string | null>(null)
   const canWrite = ref(true)
-  
-  // Track last write timestamp to prevent rapid saves
-  let lastWriteTimestamp = 0
-  const WRITE_DEBOUNCE_MS = options.writeDebounceMs || 500 // 0.5 seconds
-  
+
   // Document reference
-  const docRef = computed(() => 
+  const docRef = computed(() =>
     firebase.db.value ? doc(firebase.db.value, currentPath.value, ...currentPathSegments.value) : null
   )
-  
-  // Setup real-time listener when docRef changes
-  const { userEmail } = firebase
-  watch(userEmail, (newEmail) => {
-    getData()
-    canWrite.value = true
-  })
 
-  watch(firebase.isSet, (isSet) => {
-    if(isSet){
-      firebase.useExisting()
-    }
-  })
-  
-  /**
-   * Save data to the document
-   */
-  async function saveData(newData: DocumentData) {
+  // Live data: one shared listener per document, swapped when the document or user changes
+  const listener = shallowRef<DocListenerHandle<T> | null>(null)
+  const data = computed(() => (listener.value?.data.value ?? null) as T | null)
+  const ready = computed(() => listener.value?.ready.value ?? false)
+
+  const userUid = computed(() => firebase.user.value?.uid ?? null)
+
+  // Restarting on user change lets a listener that was refused before login retry
+  watch([docRef, userUid], ([newRef]) => {
+    const old = listener.value
+    // acquire first so a listener shared with others is reused, not restarted
+    listener.value = newRef ? acquireDocListener(newRef as DocumentReference<T>, loading, error) : null
+    old?.release()
+  }, { immediate: true })
+
+  // --- canWrite ---
+  let retryTimer: ReturnType<typeof setTimeout> | null = null
+  function allowWrites() {
+    if (retryTimer) clearTimeout(retryTimer)
+    retryTimer = null
+    canWrite.value = true
+  }
+  function blockWrites() {
+    canWrite.value = false
+    if (retryTimer) clearTimeout(retryTimer)
+    retryTimer = CAN_WRITE_RETRY_MS > 0 ? setTimeout(allowWrites, CAN_WRITE_RETRY_MS) : null
+  }
+
+  watch(userUid, allowWrites)
+
+  // --- Writes ---
+  let lastWriteTimestamp = 0
+  const WRITE_DEBOUNCE_MS = options.writeDebounceMs ?? 500
+  let pending: PendingWrite | null = null
+  let pendingTimer: ReturnType<typeof setTimeout> | null = null
+
+  /** Runs a write with loading/error/canWrite bookkeeping */
+  async function tracked(write: () => Promise<void>) {
+    loading.value = true
+    error.value = null
     try {
-      // Check if enough time has passed since last write
-      const now = Date.now()
-      const timeSinceLastWrite = now - lastWriteTimestamp
-      
-      if (timeSinceLastWrite < WRITE_DEBOUNCE_MS) {
-        const remainingTime = WRITE_DEBOUNCE_MS - timeSinceLastWrite
-        const message = `Write blocked: ${remainingTime}ms remaining until next write allowed`
-        console.error(message)
-        error.value = message
-        return
-      }
-      
-      if (!docRef.value) {
-        throw new Error('Document reference not available. Make sure Firebase is configured.')
-      }
-      
-      loading.value = true
-      error.value = null
-      console.log("Saving data to", docRef.value.path, newData)
-      
-      await setDoc(docRef.value, newData, { merge: mergeOnSave })
-      
-      // Update timestamp after successful write
-      lastWriteTimestamp = now
-      canWrite.value = true;
-      
+      await write()
+      allowWrites()
       // Note: data will be updated automatically via onSnapshot
     } catch (err) {
-      canWrite.value = false;
+      blockWrites()
       error.value = (err as Error).message
       throw err
     } finally {
       loading.value = false
     }
   }
-  
+
+  async function flushPending() {
+    if (pendingTimer) {
+      clearTimeout(pendingTimer)
+      pendingTimer = null
+    }
+    const job = pending
+    pending = null
+    if (!job) return
+    lastWriteTimestamp = Date.now()
+    try {
+      await tracked(() => setDoc(job.ref, job.data, { merge: mergeOnSave }))
+      job.waiters.forEach(w => w.resolve())
+    } catch (err) {
+      job.waiters.forEach(w => w.reject(err))
+    }
+  }
+
+  function requireRef(): DocumentReference {
+    if (!docRef.value) throw new Error('Document reference not available. Make sure Firebase is configured.')
+    return docRef.value
+  }
+
+  /**
+   * Save data to the document. Writes immediately unless another write happened
+   * within `writeDebounceMs`; then only the newest data is written when the
+   * window ends, and every caller's promise settles with that write.
+   */
+  function saveData(newData: T): Promise<void> {
+    let target: DocumentReference
+    try {
+      target = requireRef()
+    } catch (err) {
+      return Promise.reject(err)
+    }
+
+    // A queued write for a different document goes out now, to its own document
+    if (pending && !refEqual(pending.ref, target)) void flushPending()
+
+    const sinceLast = Date.now() - lastWriteTimestamp
+    if (!pending && sinceLast >= WRITE_DEBOUNCE_MS) {
+      lastWriteTimestamp = Date.now()
+      return tracked(() => setDoc(target, newData, { merge: mergeOnSave }))
+    }
+
+    return new Promise<void>((resolve, reject) => {
+      if (!pending) pending = { ref: target, data: newData, waiters: [] }
+      else pending.data = newData
+      pending.waiters.push({ resolve, reject })
+      if (!pendingTimer) {
+        pendingTimer = setTimeout(() => { void flushPending() }, Math.max(0, WRITE_DEBOUNCE_MS - sinceLast))
+      }
+    })
+  }
+
+  async function updateFields(fields: UpdateData<T>): Promise<void> {
+    const target = requireRef()
+    await flushPending() // keep writes in order
+    lastWriteTimestamp = Date.now()
+    await tracked(() => updateDoc(target as DocumentReference<T>, fields))
+  }
+
+  async function deleteData(): Promise<void> {
+    const target = requireRef()
+    await flushPending() // a queued save must not recreate the doc afterwards
+    lastWriteTimestamp = Date.now()
+    await tracked(() => deleteDoc(target))
+  }
+
   /**
    * Get current document data (one-time fetch)
    */
-  async function getData(): Promise<DocumentData | null> {
+  async function getData(): Promise<T | null> {
     try {
-      if (!docRef.value) {
-        throw new Error('Document reference not available. Make sure Firebase is configured.')
-      }
+      const target = requireRef()
       loading.value = true
       error.value = null
-      
-      const docSnap = await getDoc(docRef.value)
-      const result = docSnap.exists() ? docSnap.data() : null
-      //data.value = result;
-      return result
+      const docSnap = await getDoc(target)
+      return docSnap.exists() ? (docSnap.data() as T) : null
     } catch (err) {
       error.value = (err as Error).message
       throw err
@@ -125,12 +208,12 @@ export function useFirebaseDoc(options: UseFirebaseDocOptions,inititalPath:strin
       loading.value = false
     }
   }
-  
+
   /**
    * Check if document exists
    */
   const exists = computed(() => data.value !== null)
-  
+
   /**
    * Document Path
    */
@@ -139,45 +222,51 @@ export function useFirebaseDoc(options: UseFirebaseDocOptions,inititalPath:strin
   /**
    * Change document reference
    */
-  function changeDoc(path:string,...pathSegments:string[]) {
-
-    // Update current path and segments
+  function changeDoc(path: string, ...pathSegments: string[]) {
     currentPath.value = path
     currentPathSegments.value = pathSegments
-    canWrite.value = true
-
-    // Reset write timestamp when changing documents
-    lastWriteTimestamp = 0
+    allowWrites()
+    // the write window is per document; a queued write still goes to its old document
+    if (!pending) lastWriteTimestamp = 0
   }
 
-  function changeProject(projectId:string) {
+  function changeProject(projectId: string) {
     firebase.useExisting(projectId)
   }
 
   watch(data, (newData) => {
-    //if (newData) {
-      if(onUpdate) {
-        onUpdate(newData as DocumentData | null);
-      }
-    //}
+    onUpdate?.(newData)
   }, { deep: true })
+
+  if (getCurrentScope()) {
+    onScopeDispose(() => {
+      // don't lose a queued write when the component/store goes away
+      void flushPending()
+      if (retryTimer) clearTimeout(retryTimer)
+      listener.value?.release()
+      listener.value = null
+    })
+  }
 
   return {
     // Extend firebase composable
     ...firebase,
-    
+
     // Document-specific properties
     docRef,
     data,
+    ready,
     loading,
     error,
     exists,
     path,
     canWrite,
-    
+
     // Document-specific methods
     saveData,
     getData,
+    updateFields,
+    deleteData,
     changeDoc,
     changeProject
   }
